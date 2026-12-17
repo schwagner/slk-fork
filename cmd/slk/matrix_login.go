@@ -179,6 +179,14 @@ func matrixVerify(ctx context.Context, b *matrix.Backend, p *matrixPrompter, pas
 			fmt.Println("Device verified.")
 			return nil
 		}
+		if errors.Is(err, matrix.ErrStaleSecretStorage) {
+			fmt.Println("Verification failed: the key is right, but the cross-signing keys it")
+			fmt.Println("unlocks are older than the ones your homeserver publishes (the")
+			fmt.Println("identity was reset without updating secret storage). Retyping it")
+			fmt.Println("will not help. In a client that is still verified (Element: Settings")
+			fmt.Println("→ Encryption), set up a new recovery key, then enter that one here.")
+			continue
+		}
 		fmt.Printf("Verification failed: %v\n", err)
 	}
 	return errors.New("device verification failed")
