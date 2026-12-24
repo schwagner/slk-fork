@@ -123,7 +123,10 @@ Matrix account do not share a rail yet.
   sends the TUI only rail, read-state and toast messages). Each account's
   `WorkspacesChangedMsg` goes through `railMerger`, which sends the whole
   rail. Media and avatars try the account on screen first
-  (`matrixFetchImage`, `matrixAvatars`).
+  (`matrixFetchImage`, `matrixAvatars`). `slk --add-matrix [name]`
+  (`cmd/slk/matrix_add.go`) logs one in inside `.adding-<name>/`, renames
+  it into place once verified, then edits `[matrix] accounts` as text
+  (`setMatrixAccounts`, `cmd/slk/matrix_config_edit.go`).
 - **Inline images** (`m.image`) reach the TUI as `Kind: "image"`
   attachments whose thumb URLs are `matrix-event:` refs (`imageThumbs`);
   slk's image fetcher downloads them through `Backend.FetchImage`
@@ -288,6 +291,7 @@ scrollbars, date formatting, case folding, or ID formatting: it already exists.
 | Route a grid member workspace's call through the same user's org-level session (Activity calls; an app DM's Home tab, whose `conversations.info` and `blocks.actions` answer `team_is_restricted` on the member token; a modal's `views.get` and button presses; conversation discovery, where the org workspace owns the conversation a member session received messages for; the thread-subscription list, which is user-scoped across the grid but `team_is_restricted` for member tokens) | `sameUserOrgClient(router, wctx)` (`cmd/slk/activity.go`): same grid, org-level, same authenticated user - browser credentials for a second account on the grid do not qualify; nil off a grid or without a matching session. `orgOrOwnClient` (the same with a fall-back to the workspace's own client), `conversationResolverFor`/`orgFallbackConversationResolver` (`cmd/slk/conversations.go`, the pure resolver pair, testable with closures) and `threadSubscriptionListerFor`/`orgFallbackThreadLister` (`cmd/slk/thread_subscriptions.go`) build on it |
 | Which Enterprise Grid is this session on ("" off a grid)? | `(*slackclient.Client).EnterpriseID()`; `cmd/slk` keys its per-grid event dedupe and grid detection on it (`gridEventGates`, `gridFrameGate`, `rtmEventHandler.gridSiblings`) |
 | Fire an effect once per key, process-wide (duplicate suppression across grid sessions)? | `onceMap` (`cmd/slk/notify_once.go`): `notifyOnce` for desktop notifications, `mentionBumpedOnce` for the mention badge, both keyed by (channel, ts) |
+| Set a list key in config.toml as text, leaving the rest of the file as written (replace the key under its table, add it under the header, or add the table) and refusing a result that does not read back | `setMatrixAccounts(configPath, names)` / `withMatrixAccounts(lines, value)` (`cmd/slk/matrix_config_edit.go`), with `arrayEnd` for a multi-line array; built on `readConfigLines`, `tomlString`, `configWriteMu` and `writeConfigAtomic` |
 | Hold an exclusive lock on a file across slk processes (blocking; released with the descriptor, so a crash never leaves it held) | `lockFile(f)` / `unlockFile(f)` (`cmd/slk/control_lock_unix.go`: `flock`; `cmd/slk/control_lock_windows.go`: `LockFileEx`). `startControlSocket` holds it on `<socket>.lock` around its ownership check, stale-socket removal and bind |
 | Does a message frame reach `EventHandler.OnMessage` (shared by the dispatcher and the grid gate's discovery hook)? | `slackclient.MessageFrameDrivesOnMessage(subtype, frameEphemeral, hasEmbedded, embeddedEphemeral)` (`internal/slack/events.go`); pinned to the dispatcher by `TestMessageFrameDrivesOnMessage_MatchesDispatcher` |
 | Gate a Client's WebSocket frames before dispatch (grid event dedupe)? | `(*slackclient.Client).SetWSEventGate(func([]byte) bool)` (`internal/slack/client.go`); must be set before `StartWebSocket` |

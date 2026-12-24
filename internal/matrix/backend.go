@@ -162,6 +162,15 @@ func (b *Backend) Load(ctx context.Context) (id.UserID, error) {
 	return userID, nil
 }
 
+// StoredUserID is the user the database holds a session for, "" for
+// none, read without starting the client.
+func (b *Backend) StoredUserID(ctx context.Context) (id.UserID, error) {
+	if err := b.cli.DB.Upgrade(ctx); err != nil {
+		return "", fmt.Errorf("upgrading database: %w", err)
+	}
+	return b.cli.DB.Account.GetFirstUserID(ctx)
+}
+
 // Client exposes the hicli client for login and verification flows.
 func (b *Backend) Client() *hicli.HiClient { return b.cli }
 

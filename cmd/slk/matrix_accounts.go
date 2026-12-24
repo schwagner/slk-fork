@@ -75,6 +75,15 @@ func adoptUnnamedMatrixAccount(root, dir string) (bool, error) {
 	return true, nil
 }
 
+// removeMatrixAccountFiles deletes an account's files, and any others
+// named, from dir, then dir itself if that leaves it empty.
+func removeMatrixAccountFiles(dir string, others ...string) {
+	for _, f := range append(slices.Clone(matrixAccountFiles), others...) {
+		_ = os.Remove(filepath.Join(dir, f))
+	}
+	_ = os.Remove(dir)
+}
+
 // pickMatrixAccount is the account args names (slk --matrix-logout
 // [name]); with no name, the only account.
 func pickMatrixAccount(accts []matrixAccount, args []string) (matrixAccount, error) {

@@ -184,7 +184,17 @@ session and deletes its local data in `~/.local/share/slk/matrix/`. The Matrix
 side uses the same `config.toml` and themes as Slack. For now one slk process
 runs either Slack or Matrix, not both.
 
-To connect several Matrix accounts at once, name them in `config.toml`:
+To add another Matrix account, run:
+
+```bash
+slk --add-matrix work
+```
+
+It logs the account in and verifies the device, as the first run does, then
+adds its name to `[matrix] accounts` in `config.toml`. Nothing is written if
+the login or verification fails. If you already use one account without a
+name, it asks for a name for that one too. You can also name the accounts in
+`config.toml` yourself:
 
 ```toml
 [matrix]

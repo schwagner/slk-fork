@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -152,19 +151,14 @@ func matrixLogout(args []string) error {
 		return fmt.Errorf("server logout failed: %w\nLocal data kept in %s; run slk --matrix-logout again, or %s and delete that directory", err, dataDir, hint)
 	}
 	b.Stop()
-	files := matrixAccountFiles
+	var shared []string
 	if acct.name == "" {
 		// The unnamed account's directory is the Matrix root, where the
 		// marks database shared by every account lives; with no named
 		// accounts it is this account's alone.
-		files = append(slices.Clone(files), matrixMarksFiles...)
+		shared = matrixMarksFiles
 	}
-	for _, name := range files {
-		_ = os.Remove(filepath.Join(dataDir, name))
-	}
-	if acct.name != "" {
-		_ = os.Remove(dataDir) // only if empty
-	}
+	removeMatrixAccountFiles(dataDir, shared...)
 	_ = os.RemoveAll(matrixImageCacheDir())
 	fmt.Printf("Logged out of %s (%s) and removed its local data.\n", userID, acct.label())
 	return nil

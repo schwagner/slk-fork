@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"maunium.net/go/mautrix/id"
 )
 
 func writeFile(t *testing.T, path, body string) {
@@ -96,5 +98,49 @@ func TestPickMatrixAccount(t *testing.T) {
 	}
 	if _, err := pickMatrixAccount(named, []string{"nope"}); err == nil {
 		t.Error("unknown name accepted")
+	}
+}
+
+// A suggested name is the localpart, made a directory name; a name is
+// refused when it is not one or is taken.
+func TestMatrixAccountNames(t *testing.T) {
+	for user, want := range map[id.UserID]string{
+		"@carol:example.com":   "carol",
+		"@a/b:example.com":     "a-b",
+		"@.hidden:example.com": "hidden",
+		"@...:example.com":     "",
+		"not a user":           "",
+	} {
+		if got := matrixAccountNameFor(user); got != want {
+			t.Errorf("matrixAccountNameFor(%q) = %q, want %q", user, got, want)
+		}
+	}
+	if err := checkMatrixAccountName("work", []string{"home"}); err != nil {
+		t.Errorf("free name refused: %v", err)
+	}
+	for _, name := range []string{"home", "", "a/b", ".x"} {
+		if checkMatrixAccountName(name, []string{"home"}) == nil {
+			t.Errorf("%q accepted", name)
+		}
+	}
+}
+
+// Removing an account's files leaves other files, and the directory
+// when something is left in it.
+func TestRemoveMatrixAccountFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range append([]string{"keep.txt", "marks.db"}, matrixAccountFiles...) {
+		writeFile(t, filepath.Join(dir, f), "x")
+	}
+	removeMatrixAccountFiles(dir, "marks.db")
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 || left[0].Name() != "keep.txt" {
+		t.Errorf("left %v", left)
+	}
+	_ = os.Remove(filepath.Join(dir, "keep.txt"))
+	writeFile(t, filepath.Join(dir, "matrix.db"), "x")
+	removeMatrixAccountFiles(dir)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("empty directory kept: %v", err)
 	}
 }

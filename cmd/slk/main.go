@@ -155,10 +155,13 @@ func main() {
 				os.Exit(1)
 			}
 			os.Exit(0)
-		case "--matrix", "--matrix-logout":
+		case "--matrix", "--matrix-logout", "--add-matrix":
 			fn := runMatrix
-			if os.Args[1] == "--matrix-logout" {
+			switch os.Args[1] {
+			case "--matrix-logout":
 				fn = func() error { return matrixLogout(os.Args[2:]) }
+			case "--add-matrix":
+				fn = func() error { return matrixAddAccount(os.Args[2:]) }
 			}
 			if err := fn(); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -250,6 +253,9 @@ Usage:
   slk --matrix            Launch the TUI on Matrix instead of Slack: every
                           account in [matrix] accounts, or one if unset
                           (logs in and verifies each device on first run)
+  slk --add-matrix [account]
+                          Log in to another Matrix account and add it to
+                          [matrix] accounts
   slk --matrix-logout [account]
                           Log a Matrix device out and delete its local data
   slk --version          Print version and exit

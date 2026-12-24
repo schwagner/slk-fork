@@ -15,12 +15,22 @@ type Matrix struct {
 	Accounts []string `toml:"accounts"`
 }
 
+// ValidMatrixAccountName reports whether name can name a Matrix account:
+// it is the account's directory, so a plain file name that does not
+// start with a dot.
+func ValidMatrixAccountName(name string) error {
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("%q is not a usable account name (it names a directory: no slashes, not starting with a dot)", name)
+	}
+	return nil
+}
+
 // validate checks the account names: each a distinct file name.
 func (m Matrix) validate() error {
 	seen := map[string]bool{}
 	for _, name := range m.Accounts {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
-			return fmt.Errorf("[matrix] accounts: %q is not a usable account name (it names a directory: no slashes, not starting with a dot)", name)
+		if err := ValidMatrixAccountName(name); err != nil {
+			return fmt.Errorf("[matrix] accounts: %w", err)
 		}
 		if seen[name] {
 			return fmt.Errorf("[matrix] accounts: %q is listed twice", name)
