@@ -75,10 +75,20 @@ that no longer exists. Do not trust it.** Current structural documentation:
 
 ### The Matrix engine (`internal/matrix`)
 
-A second engine behind the same ports, started with `slk --matrix`
+A second engine behind the same ports, started alone with `slk --matrix`
 (`cmd/slk/matrix.go`; the login and device-verification prompts are
-`matrix_login.go`). One process runs one engine: Slack workspaces and a
-Matrix account do not share a rail yet.
+`matrix_login.go`), or beside Slack: plain `slk` connects the accounts
+`[matrix] accounts` names as further engines behind the same
+`engineRouter` (`openMatrixSide`, `cmd/slk/matrix_side.go`, through the
+untagged `matrixSide` interface in `engine_matrix_side.go`). Slack is
+engine 0: `run()` collects its ports in a `serviceBundle`
+(`engine_bundle.go`) and its background hook is
+`workspaceRouter.SetBackground`, which makes `IsActive` false for every
+Slack workspace, so its event handlers stop drawing while a Matrix space
+is on screen. Its rail entries come first, each Matrix account's after
+them (`railMerger`). Theme, sidebar width and suppression rules save for
+Slack workspaces only. With no Slack workspace and named Matrix accounts,
+plain `slk` runs `runMatrix`.
 
 - **Build tags.** `internal/matrix` and `cmd/slk/matrix*.go` build only
   with `-tags goolm,sqlite_fts5` (`goolm`: mautrix's pure-Go Olm instead
@@ -327,7 +337,7 @@ scrollbars, date formatting, case folding, or ID formatting: it already exists.
 | Ask to load a message's held-back images (`I`, and a preview of a held file image) | `(*App).promptLoadImages(msg)` for `I`, which only permits them, and `promptLoadImagesForPreview(msg, req)` where a held image stopped a preview (its open in `imagepreview.go`, a cycled sibling in `cycleImagePreviewCmd`), which carries that `messages.OpenImagePreviewMsg` on `imagesAllowedMsg.Preview` so an allowing answer replays it and the image the user asked for actually opens -- unless a modal overlay is up by then (a dialog queued behind the prompt is opened by `afterConfirmPrompt` first, and a preview would swallow its keys), in which case the replay is dropped for a toast and the images are still permitted inline; both are `promptLoadImagesFor` (`internal/ui/load_images.go`). The answer is `imagesAllowedMsg`, reduced by `reduceLoadImages`. The not-loaded lines are `blockkit.NotLoadedLabel(host)` and `imgrender`'s `renderNotLoadedLine` |
 | Fit a one-row fallback line (a `[File]`/`[image]` link, a not-loaded line, a section accessory label) to the width its caller counts it at | `blockkit.fitFallbackLine(availWidth, forms...)` and `imgrender`'s `fitMarkedLine` — both take the label forms widest-first and return the widest that fits, else the narrowest truncated. Any line a caller counts as one row must go through one of them: `RenderMessage` advances `preAttachmentRows` by `len(bkLines)` and `imgrender.RenderBlock` declares `Height: 1`, while the pane re-wraps the finished message in `WrapRows`, so an over-wide line silently shifts every later image, click target and sixel row up. Truncate, never wrap: `ScanOsc8Spans` only registers a span that starts and ends on one row, so a wrapped line loses its click target |
 | Settle the image protocol and kitty placement with the terminal at startup (env detection, kitty/sixel/2027 probes, placement mode, cell pixels) | `detectTerminalImages(cfg)` (`cmd/slk/terminal_images.go`); the Slack and Matrix startups both call it |
-| Fetch images from a source a URL alone cannot reach (Matrix media: credentials, decryption) through the same cache, decode and prerender pipeline | `(*image.Fetcher).SetDownloader(d)`, once at startup |
+| Fetch images from a source a URL alone cannot reach (Matrix media: credentials, decryption) through the same cache, decode and prerender pipeline | `(*image.Fetcher).SetDownloader(d)`, once at startup; `SetDownloaderFor(match, d)` when only some URLs go to `d` and the rest stay on HTTP (Matrix beside Slack) |
 | Ask the terminal, before bubbletea starts, whether it draws kitty graphics or sixel, or what its cell size is in pixels (CSI 16 t) | `image.ProbeKittyGraphics` (`image.ProbeKittyQuery` for kitty emulated placement: WezTerm answers only a query), `image.ProbeSixel`, `image.ProbeCellSize` (`internal/image/probe.go`); all take a writer, a reader and a timeout, run in raw mode, and read Windows console input through `pollProbe` (`probe_windows.go`). Each drains pending input first (`drainInput`): a stale reply the previous process left unread would otherwise be scanned as the answer to the probe's own query and can end the scan early with the wrong verdict |
 | Keep the startup-measured cell size in pixels honest while the program runs (a terminal can report a transient size while its fonts settle — foot on a fractional-scaled output reports 2× for its first tens of milliseconds, and sixel encodes every image against it) | `cmd/slk watchCellPixels(send, avatars)` — SIGWINCH plus a short early ticker on unix (`cellpixels_unix.go`, `//go:build !windows`); a no-op on Windows, which has no SIGWINCH and keeps the one-shot startup measurement, `applyCellPixels(send, avatars, w, h)` for the change itself: re-points `image.SetCellPixels`, `avatar.(*Cache).Invalidate`, sends `ui.CellMetricsChangedMsg` and then `tea.ClearScreen()`, whose whole-screen redraw restores the text the erase blanks — never a re-delivered WindowSizeMsg, which would race the real resize and hand the resize arm stale dimensions. The msg's handler re-points `a.imageCtx.CellPixels` and re-pushes the context (the pane renderers hold copies; their `SetImageContext` drops their render caches), `core.ImageFetcher.InvalidatePrerender` (`image.(*Fetcher).InvalidatePrerender`: the prerender cache is keyed by cells, not pixels, so re-encoded panes would otherwise reuse old-size bytes), `image.(*Preview).InvalidateMemo` for an open preview, and arms `forceSixelRepaint` |
 | The cell size the image encoders are working against right now | `image.MeasuredCellPixels()` (SetCellPixels' values, else the 8×16 default) |

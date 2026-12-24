@@ -934,6 +934,22 @@ func TestDraftsLoaded_FirstLoadFailureRetriesWithBackoff(t *testing.T) {
 	}
 }
 
+// A workspace whose engine has no drafts (a Matrix space beside Slack
+// workspaces) answers the load with errors.ErrUnsupported: no retry,
+// and it stays unloaded, so its composers never try to save.
+func TestDraftsLoaded_UnsupportedIsNotRetried(t *testing.T) {
+	a := newTestApp(t, withActiveTeam("T1"))
+	if cmd := a.reduceDraftsLoaded(draftsLoadedMsg{teamID: "@me:x", err: fmt.Errorf("load: %w", errors.ErrUnsupported)}); cmd != nil {
+		t.Error("an unsupported load scheduled a retry")
+	}
+	if _, ok := a.drafts.loadRetry["@me:x"]; ok || a.drafts.loaded["@me:x"] {
+		t.Errorf("loadRetry = %v, loaded = %v; want neither", a.drafts.loadRetry, a.drafts.loaded)
+	}
+	if a.drafts.syncable(core.DraftKey{TeamID: "@me:x", ChannelID: "!r"}) {
+		t.Error("a key of the unsupported workspace is syncable")
+	}
+}
+
 // A large n (reached after a long streak of failures) must not shift
 // base past the point where it would overflow into a negative
 // Duration -- which would make the next retry fire immediately

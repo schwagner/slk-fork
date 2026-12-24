@@ -117,6 +117,10 @@ func (s *suppressStore) Remove(teamID string, rule core.SuppressRule) error {
 	return nil
 }
 
+// errSuppressSlackOnly refuses a rule for a workspace that is not a
+// Slack one (a Matrix space beside Slack workspaces).
+var errSuppressSlackOnly = errors.New("suppression rules work in Slack workspaces only, for now")
+
 // suppressHeader is the array-of-tables header of a workspace's rules.
 func suppressHeader(tomlKey string) string {
 	return "[[workspaces." + tomlKey + ".suppress]]"

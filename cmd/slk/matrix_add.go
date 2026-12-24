@@ -30,7 +30,7 @@ func matrixAddAccount(args []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	logger, err := openMatrixLog()
+	logger, err := openMatrixLog(true)
 	if err != nil {
 		return err
 	}

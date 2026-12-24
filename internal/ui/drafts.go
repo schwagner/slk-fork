@@ -579,6 +579,11 @@ func (a *App) retryLoadDraftsCmd(teamID string) tea.Cmd {
 
 func (a *App) reduceDraftsLoaded(m draftsLoadedMsg) tea.Cmd {
 	d := a.drafts
+	if errors.Is(m.err, errors.ErrUnsupported) {
+		// An engine without drafts (Matrix beside Slack): nothing to
+		// retry, and the workspace stays unloaded, so nothing syncs.
+		return nil
+	}
 	if m.err != nil {
 		debuglog.General("drafts: load %s failed: %v", m.teamID, m.err)
 		if d.loaded[m.teamID] {

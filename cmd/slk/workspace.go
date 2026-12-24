@@ -418,10 +418,16 @@ func (w *WorkspaceContext) SetAppCommands(cmds []core.SlashCommand) {
 // runtime fatal, not a data race the detector merely reports -- and
 // the window is exactly the boot phase, when every one of those
 // callbacks fires.
+//
+// background is set while another engine's workspace (a Matrix space)
+// is on screen: no Slack workspace is then the one the user looks at,
+// so every event handler treats its workspace as inactive (IsActive),
+// while active keeps the workspace to return to.
 type workspaceRouter struct {
-	active atomic.Pointer[WorkspaceContext]
-	mu     sync.RWMutex
-	all    map[string]*WorkspaceContext
+	active     atomic.Pointer[WorkspaceContext]
+	background atomic.Bool
+	mu         sync.RWMutex
+	all        map[string]*WorkspaceContext
 }
 
 func newWorkspaceRouter() *workspaceRouter {
@@ -430,6 +436,22 @@ func newWorkspaceRouter() *workspaceRouter {
 
 func (r *workspaceRouter) Active() *WorkspaceContext  { return r.active.Load() }
 func (r *workspaceRouter) Set(wctx *WorkspaceContext) { r.active.Store(wctx) }
+
+// SetBackground moves Slack to the background while another engine's
+// workspace is on screen (on), or back (off). It is the Slack engine's
+// background hook for engineRouter.
+func (r *workspaceRouter) SetBackground(on bool) { r.background.Store(on) }
+
+// Background reports whether another engine's workspace is on screen.
+func (r *workspaceRouter) Background() bool { return r.background.Load() }
+
+// IsActive reports whether teamID is the workspace on screen: the
+// active Slack workspace, while no other engine's is.
+func (r *workspaceRouter) IsActive(teamID string) bool {
+	a := r.active.Load()
+	return a != nil && a.TeamID == teamID && !r.background.Load()
+}
+
 func (r *workspaceRouter) ByID(teamID string) *WorkspaceContext {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

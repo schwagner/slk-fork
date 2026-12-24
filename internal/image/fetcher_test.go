@@ -517,6 +517,43 @@ func TestFetcher_DownloaderReplacesHTTP(t *testing.T) {
 	}
 }
 
+// A downloader set with SetDownloaderFor takes only the URLs it
+// matches; the others still go over HTTP.
+func TestFetcher_DownloaderForMatchedURLsOnly(t *testing.T) {
+	pngBytes := tinyPNG(t, 100, 100, imgcolor.RGBA{0, 200, 0, 255})
+	var httpHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpHits++
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer srv.Close()
+
+	cache, _ := NewCache(t.TempDir(), 10)
+	f := NewFetcher(cache, srv.Client())
+	var routed []string
+	f.SetDownloaderFor(func(url string) bool { return strings.HasPrefix(url, "matrix-event:") },
+		func(_ context.Context, url string) ([]byte, string, error) {
+			routed = append(routed, url)
+			return pngBytes, "image/png", nil
+		})
+
+	for _, req := range []FetchRequest{
+		{Key: "m", URL: "matrix-event:!r:x/$e", Target: image.Pt(20, 20)},
+		{Key: "h", URL: srv.URL + "/a.png", Target: image.Pt(20, 20)},
+	} {
+		if _, err := f.Fetch(context.Background(), req); err != nil {
+			t.Fatalf("%s: %v", req.URL, err)
+		}
+	}
+	if len(routed) != 1 || routed[0] != "matrix-event:!r:x/$e" {
+		t.Errorf("downloader calls = %q, want the matrix-event ref only", routed)
+	}
+	if httpHits != 1 {
+		t.Errorf("HTTP requests = %d, want 1", httpHits)
+	}
+}
+
 func TestConfigurePrerender_SameProtocolKeepsCache(t *testing.T) {
 	// SetImageContext runs ConfigurePrerender for every window model it
 	// configures, and a workspace switch builds a fresh window model,

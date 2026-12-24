@@ -181,8 +181,7 @@ Spaces appear in the workspace rail, Home holds
 rooms outside any space, and bridged chats (Signal, Google Messages) show
 delivery and read ticks on your own messages. `slk --matrix-logout` ends the
 session and deletes its local data in `~/.local/share/slk/matrix/`. The Matrix
-side uses the same `config.toml` and themes as Slack. For now one slk process
-runs either Slack or Matrix, not both.
+side uses the same `config.toml` and themes as Slack.
 
 To add another Matrix account, run:
 
@@ -206,6 +205,12 @@ and each new account logs in on the next `slk --matrix`. An account's data
 lives in `~/.local/share/slk/matrix/<name>/`; the account you used before
 naming any moves into the first one's directory, still logged in.
 `slk --matrix-logout <name>` logs one out.
+
+Named accounts also connect beside your Slack workspaces: plain `slk` puts
+your Slack workspaces first on the rail and each Matrix account's after them,
+and you switch between them like workspaces. `slk --matrix` still runs Matrix
+alone. Beside Slack, a theme you pick in a Matrix space lasts the session,
+and suppression rules work in Slack workspaces only.
 
 Building from source with `go build` or `go install`? Add
 `-tags goolm,sqlite_fts5` to include Matrix; `make build`, the release

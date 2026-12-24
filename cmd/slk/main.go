@@ -230,7 +230,8 @@ func printHelp() {
 	fmt.Printf(`slk %s -- a blazingly fast Slack TUI
 
 Usage:
-  slk                    Launch the TUI
+  slk                    Launch the TUI (Slack workspaces, plus any Matrix
+                          accounts named in [matrix] accounts)
   slk --add-workspace     Add a Slack workspace (interactive)
   slk --add-workspace --browser
                           Add one from a pasted browser session (Copy as cURL
@@ -250,7 +251,7 @@ Usage:
   slk conversations <cmd> List, unread, read, mark-read conversations (--json)
   slk search <cmd>        Search people (incl. Slack Connect) and messages (--json)
   slk workspace <cmd>     List workspaces or verify auth with whoami (--json)
-  slk --matrix            Launch the TUI on Matrix instead of Slack: every
+  slk --matrix            Launch the TUI on Matrix alone, without Slack: every
                           account in [matrix] accounts, or one if unset
                           (logs in and verifies each device on first run)
   slk --add-matrix [account]
@@ -363,6 +364,11 @@ func run() error {
 	tokenDir := filepath.Join(dataDir, "tokens")
 	tokenStore := slackclient.NewTokenStore(tokenDir)
 	tokens, err := tokenStore.List()
+	if (err != nil || len(tokens) == 0) && matrixBuilt && len(cfg.Matrix.Accounts) > 0 {
+		// No Slack workspace, but Matrix accounts are named: run them
+		// alone, as slk --matrix does, instead of Slack onboarding.
+		return runMatrix()
+	}
 	if err != nil || len(tokens) == 0 {
 		// No workspaces configured -- launch onboarding automatically
 		if err := addWorkspace(false); err != nil {
@@ -396,6 +402,30 @@ func run() error {
 	// d cookie, or ask the browser extension for a fresh session, before
 	// the TUI starts.
 	tokens = healLoginTokens(context.Background(), tokens, tokenStore)
+	slackTeams := make(map[string]bool, len(tokens))
+	for _, t := range tokens {
+		slackTeams[t.TeamID] = true
+	}
+
+	// The Matrix accounts [matrix] accounts names run beside the Slack
+	// workspaces, each an engine behind engineRouter with Slack's
+	// (gammons/slk#606). Their login prompts read the plain terminal,
+	// so this runs before the terminal is probed. engines is set once
+	// every engine's ports are built, before the program starts.
+	var engines *engineRouter
+	matrixOnScreen := func() bool { return engines != nil && engines.activeIndex() > 0 }
+	side, err := openMatrixSide(context.Background(), cfg, func() int {
+		if engines == nil {
+			return 0
+		}
+		return max(engines.activeIndex()-1, 0) // Slack is engine 0
+	})
+	if err != nil {
+		return fmt.Errorf("matrix: %w", err)
+	}
+	if side != nil {
+		defer side.stop()
+	}
 
 	// Initialize services
 	wsMgr := service.NewWorkspaceManager(db)
@@ -473,6 +503,12 @@ func run() error {
 	imageMode, _ := imgpkg.ParseLoadMode(cfg.General.ImageLoading)
 	imagePolicy := imgpkg.NewLoadPolicy(imageMode, cfg.General.TrustedImageHosts)
 	imageFetcher.SetLoadPolicy(imagePolicy)
+	if side != nil {
+		// Matrix media references download (and decrypt) through the
+		// Matrix accounts; everything else stays on Slack's HTTP path.
+		imageFetcher.SetDownloaderFor(side.ownsMedia, side.fetchMedia)
+		side.trustMedia(imagePolicy)
+	}
 
 	// File attachment downloads (`d` keybinding) share the image
 	// fetcher's auth mechanism via slackhttp.AuthResolver. The
@@ -600,7 +636,13 @@ func run() error {
 		wsNames = append(wsNames, ot.Token.TeamName)
 	}
 	app.SetLoadingWorkspaces(wsNames)
-	app.SetWorkspaces(wsItems)
+	// The Matrix accounts' entries follow Slack's: each account's Home
+	// until its rooms load, then its spaces too (railMerger, below).
+	var matrixHomes []workspace.WorkspaceItem
+	if side != nil {
+		matrixHomes = side.homes()
+	}
+	app.SetWorkspaces(slices.Concat(wsItems, matrixHomes))
 	// The rail reader asks these workspaces about unread threads: the
 	// configured set, not the connected one, so a workspace still
 	// connecting keeps last session's thread dot the way it keeps its
@@ -659,9 +701,12 @@ func run() error {
 			sixelAvatar = avatarCache.GetSixel
 		}
 		app.SetAvatarService(core.NewSixelAvatarService(func(userID string) string {
+			if matrixOnScreen() {
+				return side.avatar(avatarCache, userID)
+			}
 			return lazyAvatar(router.Active(), avatarCache, userID)
 		}, func(userID string) string {
-			if small := avatarCache.GetSmall(userID); small != "" {
+			if small := avatarCache.GetSmall(userID); small != "" || matrixOnScreen() {
 				return small
 			}
 			lazyAvatar(router.Active(), avatarCache, userID)
@@ -678,6 +723,9 @@ func run() error {
 		case themeswitcher.ScopeWorkspace:
 			if teamID == "" {
 				return // no workspace was showing yet
+			}
+			if !slackTeams[teamID] {
+				return // a Matrix space: as with slk --matrix, the choice lasts the session
 			}
 			teamName := teamID
 			if wctx := router.ByID(teamID); wctx != nil && wctx.TeamName != "" {
@@ -699,8 +747,8 @@ func run() error {
 	// Wire sidebar width saver: always persist to the active workspace.
 	saveSidebarWidth := func(width int) {
 		active := router.Active()
-		if active == nil {
-			return
+		if active == nil || router.Background() {
+			return // nothing, or a Matrix space, is on screen
 		}
 		teamID := active.TeamID
 		teamName := teamID
@@ -723,7 +771,17 @@ func run() error {
 		}
 		return ""
 	})
-	app.SetSuppressionService(core.NewSuppressionService(suppressor.Rules, suppressor.Add, suppressor.Remove))
+	// Rules name Slack authors and live under [workspaces.<key>]; the
+	// Matrix engine has neither yet.
+	slackOnly := func(change func(string, core.SuppressRule) error) func(string, core.SuppressRule) error {
+		return func(teamID string, rule core.SuppressRule) error {
+			if !slackTeams[teamID] {
+				return errSuppressSlackOnly
+			}
+			return change(teamID, rule)
+		}
+	}
+	app.SetSuppressionService(core.NewSuppressionService(suppressor.Rules, slackOnly(suppressor.Add), slackOnly(suppressor.Remove)))
 
 	// Wire presence/DND status setter. Resolves the active team ID
 	// through the router at invocation so the closure always targets
@@ -811,6 +869,10 @@ func run() error {
 	// railThreadsCache). Its notifier is installed once p exists.
 	railThreads := newRailThreadsCache(railThreadsUnread(db))
 
+	// The Slack engine's ports. They go on the App behind engineRouter,
+	// with the Matrix accounts' when [matrix] accounts names any.
+	slackPorts := &serviceBundle{}
+
 	wireCallbacks := func(router *workspaceRouter) {
 		channelReadStates := func() map[string]cache.ReadState {
 			wctx := router.Active()
@@ -833,9 +895,9 @@ func run() error {
 			}
 			return railUnreadWorkspaces(unread, railTeamIDs, router.ByID, railThreads.Unread)
 		}
-		app.SetUnreadService(core.NewUnreadService(channelReadStates, unreadWorkspaces))
+		slackPorts.SetUnreadService(core.NewUnreadService(channelReadStates, unreadWorkspaces))
 
-		app.SetChannelService(core.NewChannelService(core.ChannelServiceFuncs{
+		slackPorts.SetChannelService(core.NewChannelService(core.ChannelServiceFuncs{
 			RecordVisit: func(channelID ids.ChannelID) {
 				chIDStr := string(channelID)
 				wctx := router.Active()
@@ -1114,7 +1176,7 @@ func run() error {
 			},
 		}))
 
-		app.SetSearchService(core.NewSearchService(core.SearchServiceFuncs{
+		slackPorts.SetSearchService(core.NewSearchService(core.SearchServiceFuncs{
 			SearchChannel: func(channelID ids.ChannelID, query string) core.Msg {
 				wctx := router.Active()
 				if wctx == nil {
@@ -1139,7 +1201,7 @@ func run() error {
 			SearchWorkspace: searchWorkspaceFunc(router, db, tsFormat),
 		}))
 
-		app.SetMessageService(core.NewMessageService(core.MessageServiceFuncs{
+		slackPorts.SetMessageService(core.NewMessageService(core.MessageServiceFuncs{
 			Forward: func(ctx context.Context, teamID string, sourceChannelID ids.ChannelID, ts ids.MessageTS, threadTS ids.ThreadTS, destinationChannelID ids.ChannelID) (core.ForwardResult, error) {
 				// The user may have switched workspaces since starting the action.
 				wctx := router.ByID(teamID)
@@ -1316,7 +1378,7 @@ func run() error {
 			}, true
 		})
 		profiles := newProfileCache(5*time.Minute, time.Now, profileFetch)
-		app.SetProfileService(core.NewProfileService(core.ProfileServiceFuncs{
+		slackPorts.SetProfileService(core.NewProfileService(core.ProfileServiceFuncs{
 			// Profile always fetches; Cached lets the dialog show the last
 			// result instantly while that refresh runs.
 			Profile: profiles.Fresh,
@@ -1369,9 +1431,9 @@ func run() error {
 				return ui.UploadResultMsg{Err: nil}
 			}
 		}
-		app.SetFileService(core.NewFileService(upload, fileDownloader.Download))
+		slackPorts.SetFileService(core.NewFileService(upload, fileDownloader.Download))
 
-		app.SetThreadService(core.NewThreadService(core.ThreadServiceFuncs{
+		slackPorts.SetThreadService(core.NewThreadService(core.ThreadServiceFuncs{
 			Fetch: func(channelID ids.ChannelID, threadTS ids.ThreadTS) core.Msg {
 				chIDStr, threadTSStr := string(channelID), string(threadTS)
 				wctx := router.Active()
@@ -1532,7 +1594,7 @@ func run() error {
 			},
 		}))
 
-		app.SetActivityService(core.NewActivityService(core.ActivityServiceFuncs{
+		slackPorts.SetActivityService(core.NewActivityService(core.ActivityServiceFuncs{
 			Fetch:   activityFetchFunc(router),
 			Hydrate: activityHydrateFunc(router),
 			SetRead: activitySetReadFunc(router),
@@ -1584,7 +1646,7 @@ func run() error {
 		app.SetMarksPersistAll(cfg.Marks.PersistAll)
 		app.SetShowJumpOverlay(cfg.EffectiveShowJumpOverlay())
 
-		app.SetReactionService(core.NewReactionService(
+		slackPorts.SetReactionService(core.NewReactionService(
 			func(channelID ids.ChannelID, messageTS ids.MessageTS, emojiName string) error {
 				wctx := router.Active()
 				if wctx == nil {
@@ -1622,7 +1684,7 @@ func run() error {
 			},
 		))
 
-		app.SetInteractionService(core.NewInteractionService(core.InteractionServiceFuncs{
+		slackPorts.SetInteractionService(core.NewInteractionService(core.InteractionServiceFuncs{
 			PressAttachmentAction: func(channelID ids.ChannelID, messageTS ids.MessageTS,
 				attachmentID int, callbackID, serviceID string, action blocks.LegacyAction, ephemeral bool) error {
 				wctx := router.Active()
@@ -1647,7 +1709,7 @@ func run() error {
 			},
 		}))
 
-		app.SetCommandService(core.NewCommandService(core.CommandServiceFuncs{
+		slackPorts.SetCommandService(core.NewCommandService(core.CommandServiceFuncs{
 			Run: func(teamID string, channelID ids.ChannelID, threadTS ids.ThreadTS, command, args string) error {
 				// The user may have switched workspaces since pressing Enter.
 				wctx := router.ByID(teamID)
@@ -1667,7 +1729,7 @@ func run() error {
 			},
 		}))
 
-		app.SetAppHomeService(core.NewAppHomeService(core.AppHomeServiceFuncs{
+		slackPorts.SetAppHomeService(core.NewAppHomeService(core.AppHomeServiceFuncs{
 			Fetch: func(teamID string, channelID ids.ChannelID) core.Msg {
 				wctx := router.ByID(teamID)
 				if wctx == nil || wctx.Client == nil {
@@ -1697,7 +1759,7 @@ func run() error {
 			},
 		}))
 
-		app.SetAppViewService(core.NewAppViewService(core.AppViewServiceFuncs{
+		slackPorts.SetAppViewService(core.NewAppViewService(core.AppViewServiceFuncs{
 			Fetch: func(teamID, viewID string) core.Msg {
 				wctx := router.ByID(teamID)
 				if wctx == nil || wctx.Client == nil {
@@ -1724,7 +1786,7 @@ func run() error {
 		}))
 
 		if cfg.EffectiveSyncDrafts() {
-			app.SetDraftService(draftService(router))
+			slackPorts.SetDraftService(draftService(router))
 		}
 		app.SetTodoService(todoService(router))
 
@@ -1735,7 +1797,7 @@ func run() error {
 			}
 			_ = wctx.Client.SendTyping(channelID)
 		}
-		app.SetPresenceService(core.NewPresenceService(setStatus, sendTyping, setCustomStatus, recentStatuses))
+		slackPorts.SetPresenceService(core.NewPresenceService(setStatus, sendTyping, setCustomStatus, recentStatuses))
 
 	}
 
@@ -1743,7 +1805,7 @@ func run() error {
 	wireCallbacks(router)
 
 	// Wire workspace switcher
-	app.SetWorkspaceService(core.NewWorkspaceService(func(teamID string) core.Msg {
+	slackPorts.SetWorkspaceService(core.NewWorkspaceService(func(teamID string) core.Msg {
 		wctx := router.ByID(teamID)
 		if wctx == nil {
 			return nil
@@ -1826,6 +1888,21 @@ func run() error {
 			},
 		}
 	}))
+
+	// Slack is engine 0, its workspaces the first on the rail; each
+	// Matrix account follows, in the background until the user switches
+	// to one of its workspaces. Without Matrix accounts the router has
+	// Slack alone and forwards every call to it.
+	all := []*engine{{
+		services:   slackPorts.Services,
+		owns:       func(teamID string) bool { return slackTeams[teamID] },
+		background: router.SetBackground,
+	}}
+	if side != nil {
+		all = append(all, side.engines()...)
+	}
+	engines = newEngineRouter(all...)
+	installServices(app, engines.Services())
 
 	// Resolve general.default_workspace if set. We honor it only if
 	// the matching token is actually configured; otherwise fall back
@@ -1927,6 +2004,17 @@ func run() error {
 		go watchCellPixels(p.Send, avatarCache)
 	}
 
+	// Each Matrix account replaces its own rail entries as its spaces
+	// load; railMerger keeps Slack's in front of them.
+	if side != nil {
+		rail := newRailMerger(1 + len(matrixHomes))
+		rail.set(0, wsItems)
+		for i := range matrixHomes {
+			rail.set(i+1, matrixHomes[i:i+1])
+		}
+		side.start(ctx, func(i int) func(tea.Msg) { return rail.sender(i+1, p.Send) })
+	}
+
 	// Launch workspace connections in background goroutines
 	// Results are sent to the TUI via p.Send()
 	for _, ot := range orderedTokens {
@@ -1963,13 +2051,14 @@ func run() error {
 			isInitial := false
 			if defaultTeamID != "" {
 				if wctx.TeamID == defaultTeamID {
-					isInitial = true
+					isInitial = !router.Background()
 					router.Set(wctx)
 				}
 				// else: not the configured default; never claim.
 			} else {
 				firstReady.Do(func() {
-					isInitial = true
+					// Not while the user is already in a Matrix space.
+					isInitial = !router.Background()
 					router.Set(wctx)
 				})
 			}
@@ -1996,7 +2085,7 @@ func run() error {
 				db:          db,
 				workspaceID: teamID,
 				emojiLister: wctx.Client,
-				isActive:    func() bool { a := router.Active(); return a != nil && a.TeamID == teamID },
+				isActive:    func() bool { return router.IsActive(teamID) },
 				// Every session of this handler's grid, read at event
 				// time so late-connecting siblings are included:
 				// OnMessage uses it to tell whether it is on a grid
@@ -2073,7 +2162,7 @@ func run() error {
 			// still runs its conversation discovery through the
 			// handler's serialized owner.
 			if gridEnt != "" {
-				isActive := func() bool { a := router.Active(); return a != nil && a.TeamID == teamID }
+				isActive := func() bool { return router.IsActive(teamID) }
 				wctx.Client.SetWSEventGate(gridFrameGate(gridGates.forGrid(gridEnt, wctx.Client.UserID()), isActive, handler.discoverAndPublish))
 			}
 			wctx.ConnMgr = slackclient.NewConnectionManager(wctx.Client, handler)

@@ -140,8 +140,10 @@ type Fetcher struct {
 	// policy gates FetchRequest.Gated fetches; nil gates nothing.
 	policy atomic.Pointer[LoadPolicy]
 	// downloader, when set, replaces the HTTP download (see
-	// SetDownloader).
+	// SetDownloader) for the URLs downloads accepts, or for every URL
+	// when downloads is nil.
 	downloader Downloader
+	downloads  func(url string) bool
 }
 
 // Downloader returns the raw bytes and MIME type of the image a
@@ -155,6 +157,17 @@ type Downloader func(ctx context.Context, url string) (body []byte, contentType 
 // Fetch.
 func (f *Fetcher) SetDownloader(d Downloader) {
 	f.downloader = d
+	f.downloads = nil
+}
+
+// SetDownloaderFor routes the downloads whose URL match accepts through
+// d, and leaves every other one on HTTP: a fetcher shared by Slack
+// workspaces and Matrix accounts sends Matrix media references to the
+// Matrix engine and Slack's URLs to the web. Call once at startup,
+// before any Fetch.
+func (f *Fetcher) SetDownloaderFor(match func(url string) bool, d Downloader) {
+	f.downloader = d
+	f.downloads = match
 }
 
 // redirectGuardKey carries a gated fetch's policy to CheckRedirect.
@@ -366,7 +379,7 @@ func (f *Fetcher) fetchInner(ctx context.Context, req FetchRequest) (FetchResult
 	if !hit {
 		dlStart := time.Now()
 		download := f.download
-		if f.downloader != nil {
+		if f.downloader != nil && (f.downloads == nil || f.downloads(req.URL)) {
 			download = f.downloader
 		}
 		body, ct, err := download(ctx, req.URL)

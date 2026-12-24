@@ -75,3 +75,25 @@ func TestWorkspaceRouter_ConcurrentSetAndActive(t *testing.T) {
 		t.Fatal("Active() = nil after concurrent Set calls, want the last one to win")
 	}
 }
+
+// A backgrounded router keeps its active workspace but reports none
+// active, so the event handlers stop drawing while a Matrix space is on
+// screen, and draw again once Slack is back.
+func TestWorkspaceRouter_Background(t *testing.T) {
+	r := newWorkspaceRouter()
+	r.Set(&WorkspaceContext{TeamID: "T1"})
+	if !r.IsActive("T1") || r.IsActive("T2") {
+		t.Fatal("foreground: want T1 active and only T1")
+	}
+	r.SetBackground(true)
+	if r.IsActive("T1") || !r.Background() {
+		t.Error("background: T1 still active")
+	}
+	if r.Active() == nil || r.Active().TeamID != "T1" {
+		t.Error("background: lost the workspace to return to")
+	}
+	r.SetBackground(false)
+	if !r.IsActive("T1") {
+		t.Error("back in the foreground: T1 not active")
+	}
+}

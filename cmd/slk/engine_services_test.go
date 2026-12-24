@@ -58,3 +58,35 @@ func TestInstallServicesCoversEveryField(t *testing.T) {
 func TestInstallServicesAcceptsEmptyBundle(t *testing.T) {
 	installServices(ui.NewApp(), core.Services{})
 }
+
+// TestServiceBundleCoversEveryField fails when core.Services gains a
+// field serviceBundle has no setter for: run() collects the Slack
+// engine's ports through these setters, and a port without one would
+// have to go straight on the App, past the engine router.
+func TestServiceBundleCoversEveryField(t *testing.T) {
+	bundle := reflect.TypeFor[*serviceBundle]()
+	typ := reflect.TypeFor[core.Services]()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		m, ok := bundle.MethodByName("Set" + f.Name + "Service")
+		if !ok {
+			t.Errorf("serviceBundle has no Set%sService", f.Name)
+			continue
+		}
+		if m.Type.NumIn() != 2 || m.Type.In(1) != f.Type {
+			t.Errorf("Set%sService takes %v, want %v", f.Name, m.Type, f.Type)
+			continue
+		}
+		// The setter fills that field and no other.
+		var b serviceBundle
+		v := reflect.New(f.Type).Elem()
+		v.Set(reflect.ValueOf(fillServices(core.Services{})).Field(i))
+		m.Func.Call([]reflect.Value{reflect.ValueOf(&b), v})
+		got := reflect.ValueOf(b.Services)
+		for j := range typ.NumField() {
+			if set := !got.Field(j).IsNil(); set != (j == i) {
+				t.Errorf("Set%sService set %s: %v", f.Name, typ.Field(j).Name, set)
+			}
+		}
+	}
+}

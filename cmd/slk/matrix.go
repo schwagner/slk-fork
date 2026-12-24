@@ -66,7 +66,9 @@ func matrixPickleKey(dataDir string) ([]byte, error) {
 
 // openMatrixLog opens the engine's log, matrix.log in the cache
 // directory (SLK_DEBUG raises the level), shared by every account.
-func openMatrixLog() (zerolog.Logger, error) {
+// withStd routes the standard logger there too, for slk --matrix; beside
+// Slack, the standard logger stays where the Slack startup put it.
+func openMatrixLog(withStd bool) (zerolog.Logger, error) {
 	cacheDir := matrixCacheDir()
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return zerolog.Logger{}, fmt.Errorf("creating cache dir: %w", err)
@@ -81,7 +83,9 @@ func openMatrixLog() (zerolog.Logger, error) {
 	}
 	// The standard logger (used by the shared TUI packages) must never
 	// write to the terminal under the TUI.
-	log.SetOutput(logFile)
+	if withStd {
+		log.SetOutput(logFile)
+	}
 	return zerolog.New(logFile).Level(level).With().Timestamp().Logger(), nil
 }
 
@@ -121,7 +125,7 @@ func matrixLogout(args []string) error {
 	if err != nil {
 		return err
 	}
-	logger, err := openMatrixLog()
+	logger, err := openMatrixLog(true)
 	if err != nil {
 		return err
 	}
@@ -171,65 +175,19 @@ func runMatrix() error {
 	if err != nil {
 		return err
 	}
-	logger, err := openMatrixLog()
+	logger, err := openMatrixLog(true)
 	if err != nil {
 		return err
 	}
-	var notifier matrix.Notifier
-	if cfg.Notifications.Enabled {
-		notifier = notify.New(true, cfg.Notifications.NotifyCommand)
-	}
-	for i := range accts {
-		b, err := openMatrixBackend(accts[i], logger)
-		if err != nil {
-			return fmt.Errorf("%s: %w", accts[i].label(), err)
-		}
-		defer b.Stop()
-		b.TimestampFormat = cfg.Appearance.TimestampFormat
-		b.DownloadDir = cfg.General.DownloadDir
-		b.RecentEmojiPath = filepath.Join(accts[i].dir, "recent-emoji.json")
-		b.Notifier = notifier
-		b.NotifyActiveRoom = cfg.Notifications.OnActiveChannel
-		accts[i].b = b
-	}
-
-	// Login and verification prompt on the plain terminal, so they run
-	// before anything that queries the terminal: those queries read
-	// replies from stdin and would swallow typed input.
 	ctx := context.Background()
-	p := newMatrixPrompter()
-	for _, a := range accts {
-		if len(accts) > 1 {
-			fmt.Printf("%s:\n", a.label())
-		}
-		userID, err := a.b.Load(ctx)
-		if err != nil {
-			return fmt.Errorf("loading %s: %w", a.label(), err)
-		}
-		password := ""
-		if userID == "" {
-			if password, err = matrixLogin(ctx, a.b, p); err != nil {
-				return err
-			}
-		}
-		if err := matrixVerify(ctx, a.b, p, password); err != nil {
-			return err
-		}
+	defer stopMatrixAccounts(accts)
+	if err := connectMatrixAccounts(ctx, cfg, accts, logger); err != nil {
+		return err
 	}
 	// Each account is an engine behind one set of service ports: the
 	// first opens, the others wait in the background until the user
 	// switches to one of their workspaces.
-	engines := make([]*engine, len(accts))
-	for i, a := range accts {
-		engines[i] = &engine{services: a.b.Services(), owns: a.b.Owns, background: a.b.SetBackground}
-	}
-	router := newEngineRouter(engines...)
-	// After login/verify so a first-login session has credentials.
-	if cfg.Notifications.Enabled {
-		for _, a := range accts {
-			a.b.EnableNotifications(ctx)
-		}
-	}
+	router := newEngineRouter(matrixEngines(accts)...)
 
 	styles.LoadCustomThemes(os.DirFS(filepath.Join(xdgConfig(), "themes")))
 	// Before the first Apply: every Apply reads it, theme switches too.
@@ -332,16 +290,7 @@ func runMatrix() error {
 	installServices(app, router.Services())
 
 	// Until each account's rooms are loaded, the rail lists their homes.
-	var homes []workspace.WorkspaceItem
-	for _, a := range accts {
-		me := a.b.UserID()
-		_, server, _ := me.Parse()
-		homes = append(homes, workspace.WorkspaceItem{
-			ID:       string(me),
-			Name:     server,
-			Initials: workspace.WorkspaceInitials(server),
-		})
-	}
+	homes := matrixHomes(accts)
 	// The startup overlay waits for the first account only: it is the
 	// one that opens.
 	app.SetCurrentUserID(string(accts[0].b.UserID()))
@@ -369,6 +318,91 @@ func runMatrix() error {
 	}
 	_, err = prog.Run()
 	return err
+}
+
+// connectMatrixAccounts opens each account's engine with the config's
+// options, then logs in and verifies the ones that need it. The prompts
+// run on the plain terminal, so this must come before anything that
+// queries the terminal: those queries read replies from stdin and would
+// swallow typed input. The caller stops the accounts
+// (stopMatrixAccounts), also after an error.
+func connectMatrixAccounts(ctx context.Context, cfg config.Config, accts []matrixAccount, logger zerolog.Logger) error {
+	var notifier matrix.Notifier
+	if cfg.Notifications.Enabled {
+		notifier = notify.New(true, cfg.Notifications.NotifyCommand)
+	}
+	for i := range accts {
+		b, err := openMatrixBackend(accts[i], logger)
+		if err != nil {
+			return fmt.Errorf("%s: %w", accts[i].label(), err)
+		}
+		b.TimestampFormat = cfg.Appearance.TimestampFormat
+		b.DownloadDir = cfg.General.DownloadDir
+		b.RecentEmojiPath = filepath.Join(accts[i].dir, "recent-emoji.json")
+		b.Notifier = notifier
+		b.NotifyActiveRoom = cfg.Notifications.OnActiveChannel
+		accts[i].b = b
+	}
+	p := newMatrixPrompter()
+	for _, a := range accts {
+		if len(accts) > 1 {
+			fmt.Printf("%s:\n", a.label())
+		}
+		userID, err := a.b.Load(ctx)
+		if err != nil {
+			return fmt.Errorf("loading %s: %w", a.label(), err)
+		}
+		password := ""
+		if userID == "" {
+			if password, err = matrixLogin(ctx, a.b, p); err != nil {
+				return err
+			}
+		}
+		if err := matrixVerify(ctx, a.b, p, password); err != nil {
+			return err
+		}
+	}
+	// After login/verify so a first-login session has credentials.
+	if cfg.Notifications.Enabled {
+		for _, a := range accts {
+			a.b.EnableNotifications(ctx)
+		}
+	}
+	return nil
+}
+
+// stopMatrixAccounts stops every account connectMatrixAccounts opened.
+func stopMatrixAccounts(accts []matrixAccount) {
+	for _, a := range accts {
+		if a.b != nil {
+			a.b.Stop()
+		}
+	}
+}
+
+// matrixEngines puts each account behind the engine router.
+func matrixEngines(accts []matrixAccount) []*engine {
+	engines := make([]*engine, len(accts))
+	for i, a := range accts {
+		engines[i] = &engine{services: a.b.Services(), owns: a.b.Owns, background: a.b.SetBackground}
+	}
+	return engines
+}
+
+// matrixHomes is each account's Home rail entry, which the rail shows
+// until the account's rooms are loaded and its spaces join it.
+func matrixHomes(accts []matrixAccount) []workspace.WorkspaceItem {
+	homes := make([]workspace.WorkspaceItem, 0, len(accts))
+	for _, a := range accts {
+		me := a.b.UserID()
+		_, server, _ := me.Parse()
+		homes = append(homes, workspace.WorkspaceItem{
+			ID:       string(me),
+			Name:     server,
+			Initials: workspace.WorkspaceInitials(server),
+		})
+	}
+	return homes
 }
 
 // startMatrixAccount loads an account's rooms and puts its workspaces on
