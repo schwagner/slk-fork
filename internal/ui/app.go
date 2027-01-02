@@ -5688,9 +5688,9 @@ func (a *App) submitEdit(rawValue, translated string) tea.Cmd {
 			return func() tea.Msg { return editEmptyToastMsg{} }
 		}
 		a.cancelEdit()
+		messageSvc := a.messageSvc
+		channelID, messageTS := ids.ChannelID(chID), ids.MessageTS(ts)
 		a.openConfirmPrompt("Delete message?", "The edited message is empty. Delete it instead?", func() tea.Msg {
-			messageSvc := a.messageSvc
-			channelID, messageTS := ids.ChannelID(chID), ids.MessageTS(ts)
 			return messageSvc.Delete(channelID, messageTS)
 		})
 		return nil
