@@ -249,6 +249,7 @@ Usage:
   slk conversations <cmd> List, unread, read, mark-read conversations (--json)
   slk search <cmd>        Search people (incl. Slack Connect) and messages (--json)
   slk workspace <cmd>     List workspaces or verify auth with whoami (--json)
+  slk files <cmd>         Download a file shared in Slack, by file ID (--json)
   slk --matrix            Launch the TUI on Matrix instead of Slack: every
                           account in [matrix] accounts, or one if unset
                           (logs in and verifies each device on first run)

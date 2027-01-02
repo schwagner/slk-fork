@@ -650,9 +650,9 @@ func (b *Backend) DisplayName(userID string) string {
 
 func (b *Backend) displayName(userID id.UserID) string {
 	b.mu.Lock()
-	name, ok := b.names[userID]
+	name := b.names[userID]
 	b.mu.Unlock()
-	if ok && name != "" {
+	if name != "" {
 		return name
 	}
 	if local, _, err := userID.Parse(); err == nil && local != "" {
@@ -758,6 +758,7 @@ func (b *Backend) convert(ctx context.Context, roomID id.RoomID, evts []*databas
 func (b *Backend) fillBody(ctx context.Context, roomID id.RoomID, evt *database.Event, item *messages.MessageItem) {
 	if evt.RedactedBy != "" {
 		item.Text = "_(message deleted)_"
+		item.Deleted = true
 		return
 	}
 	if effectiveType(evt) == event.EventEncrypted.Type {

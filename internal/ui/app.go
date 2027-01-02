@@ -59,6 +59,7 @@ import (
 	"github.com/gammons/slk/internal/ui/workspace"
 	"github.com/gammons/slk/internal/ui/workspacefinder"
 	"github.com/gammons/slk/internal/usergroups"
+	"github.com/gammons/slk/internal/username"
 )
 
 type Panel int
@@ -182,7 +183,8 @@ type App struct {
 	railHidden bool
 	// threadCloseAfterUpload records a close that CloseThread refused
 	// while an upload was in flight (the open thread's parent was
-	// deleted). The UploadResultMsg arm runs it once the upload ends.
+	// deleted, or its send failed). The UploadResultMsg arm runs it once
+	// the upload ends.
 	threadCloseAfterUpload bool
 	// pendingDownloads tracks download names on the Update goroutine so one
 	// completion cannot clear another download's progress.
@@ -1817,7 +1819,7 @@ func (a *App) openUserProfileFor(userID, refusal string) tea.Cmd {
 	a.userProfile.Open(userprofile.Seed{
 		TeamID:      teamID,
 		UserID:      userID,
-		DisplayName: a.userNames[userID],
+		DisplayName: username.Known(a.userNames, userID),
 		IsExternal:  a.externalUsers[userID],
 	})
 	a.SetMode(ModeUserProfile)
@@ -3177,6 +3179,19 @@ func (a *App) CloseThread() {
 	a.stackFront = PanelMessages
 }
 
+// closeThreadOfGoneParent closes the open thread, whose parent no longer
+// exists (deleted, or its send failed). The edit is cancelled first so
+// the user isn't left in insert mode with a hidden compose; an upload in
+// flight defers the close until it ends (threadCloseAfterUpload).
+func (a *App) closeThreadOfGoneParent() {
+	a.cancelEdit()
+	if a.compose.Uploading() || a.threadCompose.Uploading() {
+		a.threadCloseAfterUpload = true
+		return
+	}
+	a.CloseThread()
+}
+
 // openSelectedThreadCmd updates UI state for whichever row the threadsview
 // has highlighted (so the right thread panel shows the parent immediately),
 // then schedules the network fetch.
@@ -3471,13 +3486,7 @@ func (a *App) flushPendingMarks() tea.Cmd {
 // to the raw ID when the names map has no entry. Returns empty string for
 // an empty userID.
 func (a *App) userNameFor(userID string) string {
-	if userID == "" {
-		return ""
-	}
-	if n, ok := a.userNames[userID]; ok && n != "" {
-		return n
-	}
-	return userID
+	return username.DisplayName(a.userNames, userID)
 }
 
 // SetLoadingWorkspaces seeds the startup overlay. Called from
@@ -4247,8 +4256,8 @@ func (a *App) newMessagePickerUsers() []newmessagepicker.User {
 	for _, id := range ids {
 		users = append(users, newmessagepicker.User{
 			ID:          id,
-			DisplayName: a.userNames[id],
-			Username:    a.userNames[id], // see scoping note; replaceable when a handle map lands
+			DisplayName: username.Known(a.userNames, id),
+			Username:    username.Known(a.userNames, id), // see scoping note; replaceable when a handle map lands
 			IsExternal:  a.externalUsers[id],
 			Presence:    presence[id],
 		})
@@ -4743,11 +4752,7 @@ func (a *App) renderTypingLine() string {
 	// Resolve user IDs to display names
 	names := make([]string, 0, len(userIDs))
 	for _, uid := range userIDs {
-		name := a.messagepane.ResolveUserName(uid)
-		if name == "" {
-			name = uid
-		}
-		names = append(names, name)
+		names = append(names, username.DisplayName(a.userNames, uid))
 	}
 	botNames := make([]string, 0, len(botIDs))
 	for _, id := range botIDs {
@@ -5254,6 +5259,9 @@ func (a *App) tryAttachFromClipboard(target *compose.Model, pathCandidate string
 // in the focused pane. Returns a no-op + status toast if not owned;
 // returns nil if no message is selected.
 func (a *App) beginEditOfSelected() tea.Cmd {
+	if a.compose.Uploading() || a.threadCompose.Uploading() {
+		return toastWithClear(a, "Upload in progress", 2*time.Second)
+	}
 	p, channelID, focused := a.focusedContentPane()
 	if !focused {
 		return nil
@@ -5264,6 +5272,9 @@ func (a *App) beginEditOfSelected() tea.Cmd {
 	}
 	if !a.isOwnMessage(msg) {
 		return func() tea.Msg { return statusbar.EditNotOwnMsg{} }
+	}
+	if msg.Deleted {
+		return toastWithClear(a, "Cannot edit a deleted message", 2*time.Second)
 	}
 	ts, panel := msg.TS, a.focusedPanel
 	if channelID == "" || ts == "" {
@@ -5668,15 +5679,22 @@ func hasPreviewThumb(att messages.Attachment) bool {
 }
 
 // submitEdit emits an EditMessageMsg if the edit text is non-empty.
-// Empty text refuses with an inline toast and keeps edit mode open.
+// Empty text offers to delete the message instead.
 func (a *App) submitEdit(rawValue, translated string) tea.Cmd {
-	if strings.TrimSpace(rawValue) == "" {
-		return func() tea.Msg {
-			return editEmptyToastMsg{}
-		}
-	}
 	chID := a.editing.ChannelID()
 	ts := a.editing.TS()
+	if strings.TrimSpace(rawValue) == "" {
+		if chID == "" || ts == "" {
+			return func() tea.Msg { return editEmptyToastMsg{} }
+		}
+		a.cancelEdit()
+		a.openConfirmPrompt("Delete message?", "The edited message is empty. Delete it instead?", func() tea.Msg {
+			messageSvc := a.messageSvc
+			channelID, messageTS := ids.ChannelID(chID), ids.MessageTS(ts)
+			return messageSvc.Delete(channelID, messageTS)
+		})
+		return nil
+	}
 	return func() tea.Msg {
 		return EditMessageMsg{
 			ChannelID: chID,

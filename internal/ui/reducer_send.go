@@ -16,9 +16,11 @@
 //	SendMessageMsg           - user send: optimistic placeholder +
 //	                           chat.postMessage call.
 //	MessageSentMsg           - send landed: swap placeholder for
-//	                           authoritative message.
-//	MessageSendFailedMsg     - send failed: roll back placeholder
-//	                           + fire SendFailed toast.
+//	                           authoritative message, and move a
+//	                           thread opened on it to the real ts.
+//	MessageSendFailedMsg     - send failed: roll back placeholder,
+//	                           close a thread opened on it, and
+//	                           fire SendFailed toast.
 //	EditMessageMsg           - user edit: chat.update call.
 //	MessageEditedMsg         - edit result: leave edit mode + on
 //	                           failure fire EditFailed toast.
@@ -56,6 +58,7 @@ import (
 	"github.com/gammons/slk/internal/ui/messages"
 	"github.com/gammons/slk/internal/ui/messages/blockkit"
 	"github.com/gammons/slk/internal/ui/statusbar"
+	"github.com/gammons/slk/internal/username"
 )
 
 var reduceSend reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
@@ -113,6 +116,13 @@ var reduceSend reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 				mm.UpsertSelfSent(item)
 			}
 		}
+		// A thread opened on the placeholder is keyed by its local ts,
+		// which Slack refuses as a reply's thread_ts. Any reply in it
+		// went out with that ts and fails, so none is kept.
+		if a.threadVisible && a.threadPanel.ThreadTS() == m.LocalTS {
+			a.threadPanel.SetThread(cloneMessageItem(m.Message), nil, m.ChannelID, m.Message.TS)
+			a.threadCompose.RebindThread(m.Message.TS)
+		}
 		return nil, true
 
 	case MessageSendFailedMsg:
@@ -123,6 +133,11 @@ var reduceSend reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 		if m.LocalTS != "" {
 			for _, mm := range a.modelsForChannel(m.ChannelID) {
 				mm.RemoveLocalSent(m.LocalTS)
+			}
+			// A thread opened on the placeholder now has no message,
+			// as when a parent is deleted.
+			if a.threadPanel.ThreadTS() == m.LocalTS {
+				a.closeThreadOfGoneParent()
 			}
 		}
 		if cmd := a.sendFailedCmd(m.ChannelID, m.Reason); cmd != nil {
@@ -216,16 +231,9 @@ var reduceSend reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 		}
 		// If the deleted message was the open thread's parent,
 		// close the thread panel -- Slack deletes the entire
-		// thread when the parent is deleted. Cancel any in-flight
-		// edit first so we don't leave the user in insert mode
-		// with a hidden compose.
+		// thread when the parent is deleted.
 		if a.threadVisible && a.threadPanel.ThreadTS() == m.TS && m.ChannelID == a.threadPanel.ChannelID() {
-			a.cancelEdit()
-			if a.compose.Uploading() || a.threadCompose.Uploading() {
-				a.threadCloseAfterUpload = true
-			} else {
-				a.CloseThread()
-			}
+			a.closeThreadOfGoneParent()
 		}
 		return a.dropActionPrompt(m.ChannelID, m.TS), true
 	}
@@ -241,7 +249,7 @@ func (a *App) useKnownAuthorName(msg *messages.MessageItem) {
 	if msg.UserID == "" || (msg.UserName != "" && msg.UserName != msg.UserID) {
 		return
 	}
-	if name := a.userNames[msg.UserID]; name != "" {
+	if name := username.Known(a.userNames, msg.UserID); name != "" {
 		msg.UserName = name
 	}
 }

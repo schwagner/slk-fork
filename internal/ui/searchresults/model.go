@@ -1,7 +1,7 @@
 // Package searchresults is the workspace-wide message search modal
-// (ctrl+f). Unlike channelfinder it does not filter locally: Enter
-// submits the query to Slack's search.messages and the caller injects
-// results via SetResults/SetError.
+// (ctrl+f / ctrl+/ / :search). Unlike channelfinder it does not filter
+// locally: Enter submits the query to Slack's search.messages and the
+// caller injects results via SetResults/SetError.
 package searchresults
 
 import (
@@ -60,13 +60,14 @@ const (
 
 // Model is the workspace search modal.
 type Model struct {
-	visible  bool
-	query    string
-	items    []Item
-	selected int
-	st       state
-	errMsg   string
-	total    int
+	visible   bool
+	query     string
+	items     []Item
+	selected  int
+	st        state
+	errMsg    string
+	total     int
+	truncated bool
 	// highlightTerms are the active query's folded terms (see
 	// text.Fold); word-prefix occurrences light up in snippet lines.
 	highlightTerms []string
@@ -107,6 +108,7 @@ func (m *Model) Open() {
 	m.st = stateInput
 	m.errMsg = ""
 	m.total = 0
+	m.truncated = false
 	m.highlightTerms = nil
 	m.sugg, m.suggSel = nil, -1
 }
@@ -142,16 +144,50 @@ func (m Model) IsVisible() bool { return m.visible }
 // Query returns the current query text.
 func (m Model) Query() string { return m.query }
 
+// SetQuery replaces the query text and resets the modal to the input
+// state, as if the user had typed it. It does not start a search.
+func (m *Model) SetQuery(query string) {
+	m.query = query
+	m.items = nil
+	m.selected = 0
+	m.st = stateInput
+	m.errMsg = ""
+	m.total = 0
+	m.highlightTerms = nil
+	m.refreshSuggestions()
+}
+
+// Submit starts a search for the current query, like pressing Enter.
+// It reports the query to run; ok is false when there is nothing to
+// search or a search is already in flight.
+func (m *Model) Submit() (query string, ok bool) {
+	if m.st == stateLoading || m.query == "" {
+		return "", false
+	}
+	m.sugg = nil
+	m.suggSel = -1
+	m.st = stateLoading
+	return m.query, true
+}
+
 // Loading reports whether a search is in flight.
 func (m Model) Loading() bool { return m.st == stateLoading }
 
 // SetResults installs server results for the in-flight query.
 func (m *Model) SetResults(items []Item, total int) {
+	m.SetResultsCapped(items, total, false)
+}
+
+// SetResultsCapped installs server results for the in-flight query.
+// When truncated is true, total is unknown and the footer shows a
+// capped-results hint instead of an exact total.
+func (m *Model) SetResultsCapped(items []Item, total int, truncated bool) {
 	if m.st != stateLoading {
 		return // defense against stale async injection; the caller also guards by query
 	}
 	m.items = items
 	m.total = total
+	m.truncated = truncated
 	m.selected = 0
 	m.st = stateResults
 }
@@ -384,7 +420,7 @@ func (m Model) visibleRowCap(termHeight int) int {
 	// bottom padding + bottom border = 7 (see BoxSize), plus the
 	// "showing K of N" footer when the server reported more matches.
 	frameRows := 7
-	if m.total > len(m.items) {
+	if m.truncated || m.total > len(m.items) {
 		frameRows++
 	}
 	budget := termHeight * 7 / 10
@@ -660,7 +696,9 @@ func (m Model) resultRows(innerWidth, termHeight int) []string {
 		}
 	}
 
-	if m.total > len(m.items) {
+	if m.truncated {
+		rows = append(rows, s.Footer.Render(fmt.Sprintf("showing first %d results", len(m.items))))
+	} else if m.total > len(m.items) {
 		rows = append(rows, s.Footer.Render(fmt.Sprintf("showing %d of %d", len(m.items), m.total)))
 	}
 	return rows

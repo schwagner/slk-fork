@@ -232,6 +232,14 @@ func TestUserMentionResolvesAndKeepsAt(t *testing.T) {
 	}
 }
 
+func TestUserMentionEmptyNameFallsBackToID(t *testing.T) {
+	in := "hi <@U99>"
+	out := ansi.Strip(RenderSlackMarkdown(in, map[string]string{"U99": ""}, nil))
+	if !strings.Contains(out, "@U99") {
+		t.Errorf("empty stored name should fall back to the ID, got %q", out)
+	}
+}
+
 // TestBareChannelMentionResolvesViaMap confirms the inbound rendering
 // path for the <#CHANNELID> form (no embedded |name) -- this is what
 // other Slack clients (and our own older send path) emit, and it
@@ -722,6 +730,22 @@ func TestCommonMark_EntityDecode(t *testing.T) {
 	got := SlackMrkdwnToCommonMark("a &amp; b &lt; c &gt; d", nil, nil)
 	if got != "a & b < c > d" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Slack escapes &, < and > inside code too, and Markdown shows code as
+// written, so an entity left there would show up in the export.
+func TestCommonMark_EntityDecodeInCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"run `make &amp;&amp; ls &lt; in &gt; out`": "run `make && ls < in > out`",
+		"```if a &lt; b &amp;&amp; b &gt; c {}```":  "```\nif a < b && b > c {}\n```",
+		"`&lt;@U1&gt;` is a mention":                "`<@U1>` is a mention",
+		"`&amp;lt;` decodes once":                   "`&lt;` decodes once",
+		"&gt; quoted `a &amp; b`":                   "> quoted `a & b`",
+	} {
+		if got := SlackMrkdwnToCommonMark(in, map[string]string{"U1": "alice"}, nil); got != want {
+			t.Errorf("SlackMrkdwnToCommonMark(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
